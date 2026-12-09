@@ -1,4 +1,4 @@
-import { canEnter, policy, roomOf, studentOf } from '../campus/roster.js';
+import { canEnter, policy, providers, roomOf, studentOf } from '../campus/roster.js';
 
 const statuses = new Set(['booked', 'displaced', 'cancelled']);
 const actions = new Set(['book', 'move', 'stop', 'cancel']);
@@ -8,6 +8,13 @@ const indexOf = (id, prefix) => Number(id.slice(prefix.length));
 
 function fail(message) {
   throw new Error(message);
+}
+
+function auditProvider(provider) {
+  // 服务商是各票面立下时的快照：交接只改之后的票，不追溯改写历史。
+  if (typeof provider !== 'string' || !providers.some(item => item.id === provider)) {
+    fail('预约票服务商与交接记录不符');
+  }
 }
 
 function auditTicket(ticket, stopIndex) {
@@ -28,6 +35,7 @@ function auditTicket(ticket, stopIndex) {
     }
     if (event.type === 'book') {
       if (index !== 0 || !positions(event.at)) fail('历史中的原始预约无效');
+      auditProvider(event.at.provider);
       location = event.at;
       status = 'booked';
       continue;
@@ -36,10 +44,13 @@ function auditTicket(ticket, stopIndex) {
     if (event.type === 'move') {
       if (status !== 'displaced' || !sameLocation(location, event.from) ||
           !positions(event.to) || event.to.day !== location.day) fail('改约历史无效');
+      auditProvider(event.from.provider);
+      auditProvider(event.to.provider);
       location = event.to;
       status = 'booked';
     } else {
       if (!sameLocation(location, event.at)) fail('预约历史位置不连贯');
+      auditProvider(event.at.provider);
       if (event.type === 'stop') {
         const stop = stopIndex.get(event.stop);
         if (status !== 'booked' || !stop || location.room !== stop.room || location.day !== stop.day ||
@@ -53,6 +64,7 @@ function auditTicket(ticket, stopIndex) {
     }
   }
   if (!sameLocation(ticket, location) || status !== ticket.status) fail('预约票面与历史不符');
+  auditProvider(ticket.provider);
 }
 
 function sameLocation(left, right) {
@@ -73,6 +85,16 @@ function auditStop(stop) {
   }
 }
 
+function auditHandover(change) {
+  if (!/^H[1-9]\d*$/.test(change.id) ||
+      !providers.some(provider => provider.id === change.provider) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(change.day) ||
+      !policy.slots.some(slot => slot.start === change.fromSlot) ||
+      typeof change.reason !== 'string' || !Number.isFinite(Date.parse(change.created))) {
+    fail('交接记录不完整');
+  }
+}
+
 function roomsContain(id) {
   try {
     return Boolean(roomOf(id));
@@ -82,6 +104,19 @@ function roomsContain(id) {
 }
 
 export function verifyState(state) {
+  const handoverIds = new Set();
+  let lastBoundary = '';
+  for (const change of state.handovers ?? []) {
+    auditHandover(change);
+    if (handoverIds.has(change.id) || indexOf(change.id, 'H') >= state.nextHandover) {
+      fail('交接单编号重复或倒退');
+    }
+    handoverIds.add(change.id);
+    const boundary = change.day + ' ' + change.fromSlot;
+    if (boundary <= lastBoundary) fail('交接生效时点必须递增');
+    lastBoundary = boundary;
+  }
+
   const stops = new Map();
   const unavailable = new Set();
   for (const stop of state.stops) {

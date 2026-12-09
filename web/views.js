@@ -1,4 +1,4 @@
-import { rooms, students } from '../campus/roster.js';
+import { providers, rooms, students } from '../campus/roster.js';
 
 const htmlCharacters = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escape = text => String(text).replace(/[&<>"']/g, character => htmlCharacters[character]);
@@ -78,6 +78,7 @@ export function document({ data, dates, mode }) {
   <section id="task-panel" data-state="closed" hidden aria-label="办理区"></section>
 </main>
 <script type="application/json" id="campus-rooms">${JSON.stringify(staffRooms).replaceAll('<', '\\u003c')}</script>
+<script type="application/json" id="campus-providers">${JSON.stringify(providers.map(provider => ({ id: provider.id, label: provider.name }))).replaceAll('<', '\\u003c')}</script>
 <script type="module" src="/assets/${escape(mode)}/campus.js"></script>
 </body>
 </html>`;

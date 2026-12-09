@@ -25,8 +25,10 @@ async function setup(t, persist) {
     { request: 'sample-' + ++serial, ...input }, action, target);
   const book = (person, picked = choice()) => submit(person, 'book', picked);
   const stop = (starts = ['17:00'], room = 'north') => submit('staff', 'stop', { day, room, starts, reason: '滚筒维修' });
+  const handover = (provider = 'swift', fromSlot = '18:00', serviceDay = day) =>
+    submit('staff', 'handover', { provider, day: serviceDay, fromSlot, reason: '周中服务商交接' });
   const setTime = time => { current = time; };
-  return { dir, path, desk, clock, submit, book, stop, setTime };
+  return { dir, path, desk, clock, submit, book, stop, handover, setTime };
 }
 
 test('余位浏览和个人票读取隔离内部状态，拒绝读取另一人票据', async t => {
@@ -210,6 +212,39 @@ test('档案恢复明确拒绝丢失的停机来源与损坏的票面', async t 
   assert.equal((await Journal.open(path)).read(value => value.generation), 2);
 });
 
+test('档案恢复拒绝乱序交接单、未知服务商和没有服务商快照的票面', async t => {
+  const { path, book, handover, stop } = await setup(t);
+  await book('lin');
+  await handover('swift', '19:00');
+  await stop();
+  const good = await readFile(path, 'utf8');
+  const state = JSON.parse(good);
+
+  const ordered = JSON.parse(good);
+  ordered.handovers.unshift({ id: 'H9', provider: 'aqua', day, fromSlot: '20:00', reason: '倒序', created: ordered.handovers[0].created });
+  ordered.nextHandover = 10;
+  await writeFile(path, JSON.stringify(ordered));
+  await assert.rejects(Journal.open(path), /交接生效时点必须递增/);
+
+  const unknownProvider = JSON.parse(good);
+  unknownProvider.handovers[0].provider = 'ghost';
+  await writeFile(path, JSON.stringify(unknownProvider));
+  await assert.rejects(Journal.open(path), /交接记录不完整/);
+
+  const missingProvider = JSON.parse(good);
+  delete missingProvider.tickets[0].provider;
+  await writeFile(path, JSON.stringify(missingProvider));
+  await assert.rejects(Journal.open(path), /预约票服务商与交接记录不符/);
+
+  const staleId = JSON.parse(good);
+  staleId.nextHandover = 1;
+  await writeFile(path, JSON.stringify(staleId));
+  await assert.rejects(Journal.open(path), /交接单编号重复或倒退/);
+
+  await writeFile(path, good);
+  assert.equal((await Journal.open(path)).read(value => value.handovers.length), 1);
+});
+
 test('交班报告统计各单的已改约、撤销和再次受影响，保留原停机规模', async t => {
   const { desk, book, stop, submit, path, clock } = await setup(t);
   await book('lin');
@@ -227,7 +262,6 @@ test('交班报告统计各单的已改约、撤销和再次受影响，保留�
   assert.doesNotMatch(handoffText(report), /\blin\b|\bhe\b/);
   assert.deepEqual(new Desk(await Journal.open(path), clock).handoff(day), report);
 });
-
 test('过期停机请求仍可重放已受理回执，重复新办理不能改原记录', async t => {
   const { desk, book, setTime } = await setup(t);
   await book('lin');
@@ -240,4 +274,82 @@ test('过期停机请求仍可重放已受理回执，重复新办理不能改�
   assert.deepEqual(retry.stop, original.stop);
   await assert.rejects(desk.submit('staff', { ...input, reason: '改写说明' }, 'stop'), code('request-conflict'));
   assert.equal(desk.stops()[0].reason, '检修');
+});
+
+test('服务商交接只改之后时段的值守，交接前成立的票保持原服务商且无需重约', async t => {
+  const { desk, book, handover } = await setup(t);
+  const before = await book('lin', choice('north', '17:00'));
+  const change = await handover('swift', '18:00');
+  assert.equal(change.handover.id, 'H1');
+  assert.deepEqual(desk.handovers().map(item => item.id), ['H1']);
+  const after = await book('he', choice('north', '18:00'));
+  const oldTicket = desk.ticket('lin', before.ticket.id).ticket;
+  const newTicket = desk.ticket('he', after.ticket.id).ticket;
+  assert.equal(oldTicket.provider, 'aqua');
+  assert.deepEqual(oldTicket.history[0].at.provider, 'aqua');
+  assert.equal(newTicket.provider, 'swift');
+  assert.deepEqual(desk.browse('lin', day).rooms[0].slots.map(slot => slot.provider),
+    ['aqua', 'swift', 'swift', 'swift']);
+  // 交接后再读旧票仍然是同一张有效凭证，票号与修订号都未变。
+  assert.equal(oldTicket.id, 'T1');
+  assert.equal(oldTicket.revision, 1);
+  assert.equal(oldTicket.status, 'booked');
+});
+
+test('交接登记校验身份、未来时点、递增顺序和重复接手', async t => {
+  const { desk, handover, setTime } = await setup(t);
+  await assert.rejects(desk.submit('lin',
+    { request: 'student-handover', provider: 'swift', day, fromSlot: '18:00', reason: '交接' },
+    'handover'), code('operator'));
+  await assert.rejects(handover('aqua', '18:00'), code('handover-same'));
+  await handover('swift', '18:00');
+  await assert.rejects(handover('aqua', '18:00'), code('handover-overlap'));
+  await assert.rejects(handover('aqua', '17:00'), code('handover-order'));
+  await handover('aqua', '19:00');
+  assert.deepEqual(desk.handovers().map(item => item.id), ['H2', 'H1']);
+  setTime('2026-12-09T10:30:00Z');
+  await assert.rejects(handover('swift', '18:00'), code('past'));});
+
+test('跨服务商改约保留旧凭证效力，并在新确认写明取件安排', async t => {
+  const { desk, book, stop, handover, submit } = await setup(t);
+  const made = await book('lin', choice('north', '17:00'));
+  await handover('swift', '18:00');
+  await stop();
+  const displaced = desk.ticket('lin', made.ticket.id).ticket;
+  assert.equal(displaced.provider, 'aqua');
+  const options = desk.ticket('lin', made.ticket.id).alternatives;
+  assert.equal(options[0].provider, 'swift');
+  const result = await submit('lin', 'move', { ...choice('north', '18:00'), revision: 2 }, made.ticket.id);
+  assert.equal(result.ticket.status, 'booked');
+  assert.equal(result.ticket.provider, 'swift');
+  const event = result.ticket.history[2];
+  assert.equal(event.type, 'move');
+  assert.deepEqual(event.from.provider, 'aqua');
+  assert.deepEqual(event.to.provider, 'swift');
+  assert.deepEqual([event.from.room, event.to.room], ['north', 'north']);
+  // 档案重新打开后，旧票面与新确认都可追溯。
+  const reopened = desk.ticket('lin', made.ticket.id);
+  assert.deepEqual(reopened.ticket.history.map(item => item.type), ['book', 'stop', 'move']);
+  assert.equal(reopened.ticket.history[0].at.provider, 'aqua');
+});
+
+test('交班按票面上的服务商各计一次，改约后的票不会同时算给两家', async t => {
+  const { desk, book, stop, handover, submit } = await setup(t);
+  await book('lin', choice('north', '17:00'));
+  await book('he', choice('north', '17:00'));
+  await handover('swift', '18:00');
+  await stop();
+  await submit('lin', 'move', { ...choice('north', '18:00'), revision: 2 }, 'T1');
+  const report = desk.handoff(day);
+  const aqua = report.providers.find(item => item.id === 'aqua');
+  const swift = report.providers.find(item => item.id === 'swift');
+  assert.deepEqual([aqua.booked, aqua.displaced], [0, 1]);
+  assert.deepEqual([swift.booked, swift.displaced], [1, 0]);
+  const counted = report.providers.reduce((sum, item) => sum + item.booked + item.displaced + item.cancelled, 0);
+  assert.equal(counted, report.totals.booked + report.totals.displaced + report.totals.cancelled);
+  const text = handoffText(report);
+  assert.match(text, /清水洗衣服务\t0\t1\t0/);
+  assert.match(text, /迅洁洗衣服务\t1\t0\t0/);
+  assert.match(text, /17:00\t清水洗衣服务\t停机/);
+  assert.match(text, /18:00\t迅洁洗衣服务\t可预约/);
 });

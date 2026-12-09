@@ -77,6 +77,13 @@ async function staffResource(desk, request, response, target) {
   sendJson(response, target || result.replayed ? 200 : 201, result);
 }
 
+async function handoverResource(desk, request, response) {
+  if (request.method === 'GET') return sendJson(response, 200, desk.handovers());
+  method(request, response, 'POST');
+  const result = await desk.submit('staff', await body(request), 'handover');
+  sendJson(response, result.replayed ? 200 : 201, result);
+}
+
 export async function createCampusServer(desk, assets, logger = console) {
   const css = await readFile(new URL('./campus.css', import.meta.url));
   return createServer(async (request, response) => {
@@ -118,6 +125,7 @@ export async function createCampusServer(desk, assets, logger = console) {
       }
       const staff = url.pathname.match(/^\/api\/maintenance(?:\/(M\d+))?$/);
       if (staff) return await staffResource(desk, request, response, staff[1]);
+      if (url.pathname === '/api/handovers') return await handoverResource(desk, request, response);
       throw unknown('route', '此页面不存在');
     } catch (error) {
       if (response.destroyed) return;

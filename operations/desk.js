@@ -1,7 +1,7 @@
-import { conflict, denied, invalid, isFuture, readReason, readRevision, readServiceDay } from '../campus/roster.js';
+import { conflict, denied, invalid, isFuture, providerAt, readReason, readRevision, readServiceDay } from '../campus/roster.js';
 import { readSubmission, serviceDates, studentOf, unknown } from '../campus/roster.js';
 import { handoff } from './handoff.js';
-import { allowBooking, alternatives, bookingInput, inventory, stopInput } from './capacity.js';
+import { allowBooking, alternatives, bookingInput, handoverInput, inventory, stopInput } from './capacity.js';
 
 function ticketOf(state, student, id) {
   const ticket = state.tickets.find(item => item.id === id && item.student === student);
@@ -19,8 +19,6 @@ function history(ticket, type, time, data) {
   ticket.revision++;
   ticket.history.push({ revision: ticket.revision, type, time, ...data });
 }
-
-const position = item => ({ room: item.room, day: item.day, start: item.start });
 
 function requireRevision(ticket, expected) {
   if (ticket.revision !== expected) {
@@ -78,6 +76,10 @@ export class Desk {
     return this.journal.read(state => state.stops.slice().reverse());
   }
 
+  handovers() {
+    return this.journal.read(state => state.handovers.slice().reverse());
+  }
+
   async submit(actor, body, operation, target) {
     const request = readSubmission(body.request);
     const parameters = this.parameters(operation, body);
@@ -97,16 +99,18 @@ export class Desk {
       case 'move': return { revision: readRevision(body.revision), choice: bookingInput(body) };
       case 'stop': return { ...stopInput(body), reason: readReason(body.reason) };
       case 'reopen': return { reason: readReason(body.reason) };
+      case 'handover': return { ...handoverInput(body), reason: readReason(body.reason) };
       default: throw invalid('operation', '找不到此操作');
     }
   }
 
   apply(state, actor, operation, target, parameters) {
     const time = this.clock().toISOString();
-    if (operation === 'stop' || operation === 'reopen') {
+    if (operation === 'stop' || operation === 'reopen' || operation === 'handover') {
       if (actor !== 'staff') throw denied('operator', '请使用运营入口');
       if (operation === 'stop') return this.#stop(state, parameters, time);
-      return this.#reopen(state, target, parameters, time);
+      if (operation === 'reopen') return this.#reopen(state, target, parameters, time);
+      return this.#handover(state, parameters, time);
     }
     studentOf(actor);
     if (operation === 'book') {
@@ -118,27 +122,59 @@ export class Desk {
     liveTicket(ticket, this.clock);
     if (operation === 'cancel') {
       ticket.status = 'cancelled';
-      history(ticket, 'cancel', time, { at: position(ticket) });
+      history(ticket, 'cancel', time, { at: this.#located(state, ticket) });
       return { ticket };
     }
     if (ticket.status !== 'displaced') throw conflict('move-state', '只调整受停机影响的预约');
     if (parameters.choice.day !== ticket.day) throw conflict('move-date', '请选择同一服务日的替代时段');
     allowBooking(state, actor, parameters.choice, this.clock, ticket.id);
-    const from = position(ticket);
-    Object.assign(ticket, parameters.choice, { status: 'booked' });
-    history(ticket, 'move', time, { from, to: position(ticket) });
+    const from = this.#located(state, ticket);
+    Object.assign(ticket, parameters.choice, {
+      status: 'booked', provider: providerAt(state, parameters.choice.day, parameters.choice.start),
+    });
+    history(ticket, 'move', time, { from, to: this.#located(state, ticket) });
     return { ticket };
+  }
+
+  #located(state, item) {
+    return { room: item.room, day: item.day, start: item.start, provider: providerAt(state, item.day, item.start) };
   }
 
   #book(state, actor, choice, time) {
     allowBooking(state, actor, choice, this.clock);
     const ticket = {
       id: 'T' + state.nextTicket++, student: actor, status: 'booked',
-      revision: 0, history: [], ...choice,
+      revision: 0, history: [], provider: providerAt(state, choice.day, choice.start), ...choice,
     };
-    history(ticket, 'book', time, { at: position(ticket) });
+    history(ticket, 'book', time, { at: this.#located(state, ticket) });
     state.tickets.push(ticket);
     return { ticket };
+  }
+
+  #handover(state, fields, time) {
+    readServiceDay(fields.day, this.clock);
+    if (!isFuture(fields.day, fields.fromSlot, this.clock)) {
+      throw conflict('past', '只能对未开始的时段登记交接');
+    }
+    if (state.handovers.some(item => item.day === fields.day && item.fromSlot === fields.fromSlot)) {
+      throw conflict('handover-overlap', '该时点已有服务商交接');
+    }
+    const boundary = fields.day + ' ' + fields.fromSlot;
+    const last = state.handovers.at(-1);
+    if (last && boundary < last.day + ' ' + last.fromSlot) {
+      throw conflict('handover-order', '交接时点必须晚于已登记的交接');
+    }
+    const current = providerAt(state, fields.day, fields.fromSlot);
+    if (current === fields.provider) {
+      throw conflict('handover-same', '该时段已经由这家服务商负责');
+    }
+    const change = {
+      id: 'H' + state.nextHandover++, created: time,
+      provider: fields.provider, day: fields.day, fromSlot: fields.fromSlot, reason: fields.reason,
+    };
+    state.handovers.push(change);
+    // 交接前已成立的凭证保持有效：票面服务商不变，无需学生重新预约。
+    return { handover: change };
   }
 
   #stop(state, fields, time) {
@@ -157,7 +193,7 @@ export class Desk {
       if (ticket.status !== 'booked' || ticket.room !== stop.room ||
           ticket.day !== stop.day || !stop.starts.includes(ticket.start)) continue;
       ticket.status = 'displaced';
-      history(ticket, 'stop', time, { at: position(ticket), stop: stop.id, reason: stop.reason });
+      history(ticket, 'stop', time, { at: this.#located(state, ticket), stop: stop.id, reason: stop.reason });
       stop.affected.push(ticket.id);
     }
     state.stops.push(stop);

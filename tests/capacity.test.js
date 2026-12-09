@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canEnter, isFuture, readDate, readServiceDay, readSlot, roomOf, serviceDates, studentOf } from '../campus/roster.js';
-import { allowBooking, alternatives, bookingInput, findReservation, inventory, schedule, stopInput } from '../operations/capacity.js';
+import { canEnter, isFuture, providerAt, readDate, readServiceDay, readSlot, roomOf, serviceDates, studentOf } from '../campus/roster.js';
+import { allowBooking, alternatives, bookingInput, findReservation, handoverInput, inventory, schedule, stopInput } from '../operations/capacity.js';
 
 const clock = () => new Date('2026-12-09T08:00:00.000Z');
 const day = '2026-12-09';
@@ -142,4 +142,32 @@ test('预约和停机静态输入规范化，日期窗口在事务中另行判�
   assert.throws(() => stopInput({ room: 'north', day, starts: [] }), reason('stop-range'));
   assert.throws(() => stopInput({ room: 'north', day, starts: ['09:00'] }), reason('slot'));
   assert.throws(() => bookingInput(selection('north', '17:00', 'wrong')), reason('date'));
+});
+
+test('服务商按时点切分值守，交接前默认由清水负责', () => {
+  const empty = state();
+  assert.equal(providerAt(empty, day, '17:00'), 'aqua');
+  assert.equal(providerAt({ tickets: [], stops: [], handovers: [] }, day, '17:00'), 'aqua');
+  const withChange = state();
+  withChange.handovers = [{ id: 'H1', provider: 'swift', day, fromSlot: '18:00' }];
+  assert.equal(providerAt(withChange, day, '17:00'), 'aqua');
+  assert.equal(providerAt(withChange, day, '18:00'), 'swift');
+  assert.equal(providerAt(withChange, alternativeDay, '17:00'), 'swift');
+  withChange.handovers.push({ id: 'H2', provider: 'aqua', day, fromSlot: '20:00' });
+  assert.equal(providerAt(withChange, day, '19:00'), 'swift');
+  assert.equal(providerAt(withChange, day, '20:00'), 'aqua');
+});
+
+test('余位时段附带当前值守服务商，替代方案同样标注接手方', () => {
+  const data = state();
+  data.handovers = [{ id: 'H1', provider: 'swift', day, fromSlot: '18:00' }];
+  const slots = schedule(data, roomOf('north'), day, clock);
+  assert.deepEqual(slots.map(slot => slot.provider), ['aqua', 'swift', 'swift', 'swift']);
+  const displaced = ticket('T1', 'lin', 'displaced');
+  data.tickets.push(displaced);
+  const options = alternatives(data, displaced, clock);
+  assert.equal(options.find(item => item.start === '18:00').provider, 'swift');
+  assert.deepEqual(handoverInput({ provider: 'swift', day, fromSlot: '19:00', noise: 1 }),
+    { provider: 'swift', day, fromSlot: '19:00' });
+  assert.throws(() => handoverInput({ provider: 'nope', day, fromSlot: '19:00' }), reason('provider'));
 });

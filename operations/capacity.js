@@ -1,4 +1,4 @@
-import { canEnter, isFuture, policy, readDate, readSlot, roomOf, rooms, studentOf } from '../campus/roster.js';
+import { canEnter, isFuture, policy, providerAt, readDate, readProvider, readSlot, roomOf, rooms, studentOf } from '../campus/roster.js';
 import { conflict, denied, invalid } from '../campus/roster.js';
 
 export function schedule(state, room, day, clock) {
@@ -18,6 +18,7 @@ export function schedule(state, room, day, clock) {
       stopped: Boolean(stop),
       expired,
       capacity: room.machines,
+      provider: providerAt(state, day, slot.start),
     };
   });
 }
@@ -64,6 +65,7 @@ export function alternatives(state, ticket, clock) {
       day: ticket.day,
       start: slot.start,
       free: slot.free,
+      provider: slot.provider,
       sameRoom: room.id === ticket.room,
     })))
     .sort((left, right) => Number(right.sameRoom) - Number(left.sameRoom) ||
@@ -79,4 +81,12 @@ export function stopInput(body) {
   const starts = [...new Set(body.starts.map(readSlot))].sort();
   if (starts.length !== body.starts.length) throw invalid('stop-range', '停机时段有重复');
   return { room: room.id, day, starts };
+}
+
+export function handoverInput(body) {
+  return {
+    provider: readProvider(body.provider),
+    day: readDate(body.day),
+    fromSlot: readSlot(body.fromSlot),
+  };
 }

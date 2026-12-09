@@ -4,6 +4,11 @@ export const rooms = [
   { id: 'commons', name: '活动中心洗衣间', zone: 'shared', machines: 2, access: '全部宿舍' },
 ];
 
+export const providers = [
+  { id: 'aqua', name: '清水洗衣服务' },
+  { id: 'swift', name: '迅洁洗衣服务' },
+];
+
 export const students = [
   { id: 'lin', name: '林青', home: 'north' },
   { id: 'he', name: '何雨', home: 'north' },
@@ -59,6 +64,16 @@ export function roomOf(id) {
   return room;
 }
 
+// 同一设施服务商按交接单的生效时点切分：谁在时段开始时值守，谁负责兑付。
+export function providerAt(state, day, start) {
+  const moment = day + ' ' + start;
+  let current = providers[0].id;
+  for (const change of state.handovers ?? []) {
+    if (change.day + ' ' + change.fromSlot <= moment) current = change.provider;
+  }
+  return current ?? providers[0].id;
+}
+
 export function canEnter(person, room) {
   return room.zone === 'shared' || person.home === room.zone;
 }
@@ -99,6 +114,13 @@ export function readServiceDay(value, clock) {
 export function readSlot(value) {
   if (!policy.slots.some(slot => slot.start === value)) {
     throw invalid('slot', '请选择设施开放的时段');
+  }
+  return value;
+}
+
+export function readProvider(value) {
+  if (!providers.some(provider => provider.id === value)) {
+    throw invalid('provider', '请选择已登记的服务商');
   }
   return value;
 }

@@ -1,4 +1,4 @@
-import { policy, rooms } from '../campus/roster.js';
+import { policy, providers, rooms } from '../campus/roster.js';
 import { schedule } from './capacity.js';
 
 function ticketCounts(tickets) {
@@ -29,10 +29,19 @@ function currentStatus(stop, byTicket) {
 function summarizeSlot(room, slot, tickets) {
   return {
     start: slot.start,
+    provider: slot.provider,
     status: slot.expired ? 'past' : slot.stopped ? 'stopped' : slot.free === 0 ? 'full' : 'open',
     ...ticketCounts(tickets.filter(ticket => ticket.room === room.id && ticket.start === slot.start)),
     free: slot.free,
   };
+}
+
+// 一张票只按当前票面对应的服务商统计一次，不会同时算给交接的两家。
+function providerTotals(tickets) {
+  return providers.map(provider => {
+    const own = tickets.filter(ticket => ticket.provider === provider.id);
+    return { id: provider.id, name: provider.name, ...ticketCounts(own) };
+  });
 }
 
 export function handoff(state, day, clock) {
@@ -48,6 +57,7 @@ export function handoff(state, day, clock) {
     generation: state.generation,
     day,
     totals: ticketCounts(selection),
+    providers: providerTotals(selection),
     timetable: rooms.map(room => ({
       id: room.id,
       name: room.name,
@@ -58,15 +68,20 @@ export function handoff(state, day, clock) {
 }
 
 export function handoffText(report) {
-  const lines = ['服务日\t设施\t时段\t状态\t有效预约\t待安置\t取消\t可约余位'];
+  const lines = ['服务日\t设施\t时段\t值守服务商\t状态\t有效预约\t待安置\t取消\t可约余位'];
   const slotStatus = { past: '已开始', stopped: '停机', full: '已约满', open: '可预约' };
+  const providerName = id => report.providers.find(provider => provider.id === id)?.name ?? id;
   for (const facility of report.timetable) {
     for (const slot of facility.slots) {
       lines.push([
-        report.day, facility.name, slot.start, slotStatus[slot.status],
+        report.day, facility.name, slot.start, providerName(slot.provider), slotStatus[slot.status],
         slot.booked, slot.displaced, slot.cancelled, slot.free,
       ].join('\t'));
     }
+  }
+  lines.push('', '服务商\t应兑付有效票\t待安置\t已取消');
+  for (const provider of report.providers) {
+    lines.push([provider.name, provider.booked, provider.displaced, provider.cancelled].join('\t'));
   }
   lines.push('', '停机单\t时段\t状态\t受影响\t待安置\t已改约\t已取消\t再次受影响');
   for (const stop of report.stoppages) {

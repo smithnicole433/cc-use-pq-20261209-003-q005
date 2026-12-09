@@ -47,6 +47,8 @@ function localApi(signal) {
     cancel: (ticket, revision, token) => post(root + '/cancel/' + encodeURIComponent(ticket), { revision }, token),
     move: (ticket, revision, choice, token) => post(root + '/move/' + encodeURIComponent(ticket), { revision, ...choice }, token),
     maintenance: () => read(staff),
+    handovers: () => read('/api/handovers'),
+    handover: (data, token) => post('/api/handovers', data, token),
     handoff: () => read('/api/handoff?day=' + encodeURIComponent(day)),
     handoffUrl: '/api/handoff/export?day=' + encodeURIComponent(day),
     stop: (data, token) => post(staff, data, token),
@@ -100,8 +102,9 @@ async function render(section = 'availability', args = {}) {
       const module = await features[section]();
       if (!active()) return;
       const rooms = JSON.parse(document.querySelector('#campus-rooms').textContent);
+      const providers = JSON.parse(document.querySelector('#campus-providers').textContent);
       await module.mount({
-        panel, api, day, person, rooms, active, args,
+        panel, api, day, person, rooms, providers, active, args,
         changed: () => { changed = true; },
         go,
       });

@@ -19,11 +19,18 @@
 
 同一时段的停机不能重叠。停机会取消该时段的容量并将原有预约转为待安置。恢复重新开放余位，原票保持待安置，学生可查看同日可选时段并按当前票面改约。票号和历史记录保留，旧票面操作返回当前版本。若重发同一操作编号和请求，则返回原回执。
 
+## 服务商交接
+
+运营可登记未开始时段的服务商交接，登记后由新服务商值守该时点及之后的时段。交接前已成立的凭证继续有效，票面承诺的服务商不被追溯改写，学生无需重新预约；新预约与改约按目标时段的值守方标注服务商。每张票的每个票面都留有服务商快照，旧凭证与改约后的新确认各自可追溯。
+
+待安置票改约到另一服务商值守的时段时，确认页写明更换后的取件安排和承接服务商。交班页和 TSV 按票面上的服务商分别汇总应兑付有效票、待安置和取消：一张票只计入当前承诺的服务商，不会同时算给两家。
+
 ## 服务接口
 
-- `GET /api/residents/<身份>/availability?day=<服务日>` 提供资格、状态及余位。
+- `GET /api/residents/<身份>/availability?day=<服务日>` 提供资格、状态及余位，各时段附带当前值守服务商。
 - `GET /api/residents/<身份>/tickets` 返回个人票据，附加 `/<票号>` 可读历史与替代时段。
 - `POST /api/residents/<身份>/book` 接受 `request`、`room`、`day`、`start`。
 - `POST /api/residents/<身份>/move/<票号>` 在预约字段上增加当前 `revision`。取消使用 `POST /api/residents/<身份>/cancel/<票号>`，只提交 `request` 和 `revision`。
 - `GET /api/maintenance` 查停机单。向同一路径提交 `request`、`room`、`day`、`starts`、`reason` 登记停机；向 `/api/maintenance/<停机号>` 提交 `request`、`reason` 恢复。
+- `GET /api/handovers` 查服务商交接单；向同一路径提交 `request`、`provider`、`day`、`fromSlot`、`reason` 登记交接。
 - `GET /api/handoff?day=<服务日>` 查询交班数据。下载路径为 `/api/handoff/export?day=<服务日>`。

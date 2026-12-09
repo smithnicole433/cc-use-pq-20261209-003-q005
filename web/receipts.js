@@ -3,14 +3,16 @@ import { banner, button, choose, el, field, heading, listing, withButton } from 
 const states = { booked: '预约有效', displaced: '待重新安置', cancelled: '已取消' };
 const eventLabels = { book: '预约', stop: '停机影响', move: '重新安置', cancel: '取消' };
 const roomName = (context, id) => context.rooms.find(room => room.id === id)?.label ?? id;
+const providerName = (context, id) => context.providers.find(provider => provider.id === id)?.label ?? id;
 const position = (context, item) => roomName(context, item.room) + ' · ' + item.day + ' ' + item.start;
+const faceOf = (context, item) => position(context, item) + ' · ' + providerName(context, item.provider);
 
 function historyPanel(context, ticket) {
-  return listing(['票面', '操作', '时段', '说明'], ticket.history.map(event => [
+  return listing(['票面', '操作', '时段与服务商', '说明'], ticket.history.map(event => [
     'v' + event.revision,
     eventLabels[event.type],
-    event.from ? position(context, event.from) + ' → ' + position(context, event.to)
-      : position(context, event.at),
+    event.from ? faceOf(context, event.from) + ' → ' + faceOf(context, event.to)
+      : faceOf(context, event.at),
     event.reason ?? '–',
   ]));
 }
@@ -47,11 +49,20 @@ function movePanel(context, item, options, output) {
   if (!options.length) return banner('同一服务日暂时没有可改约的时段。');
   const optionsForUser = options.map((option, index) => ({
     id: String(index),
-    label: position(context, option) + ' · 余 ' + option.free + ' 台',
+    label: faceOf(context, option) + ' · 余 ' + option.free + ' 台',
   }));
   const select = choose('替代时段', optionsForUser);
+  const guidance = banner('');
+  const refresh = () => {
+    const option = options[Number(select.value)];
+    guidance.textContent = option.provider === item.provider
+      ? '改约后仍由 ' + providerName(context, item.provider) + ' 兑付。'
+      : '改约后取件安排改为 ' + faceOf(context, option) + '，由 ' +
+        providerName(context, option.provider) + ' 承接；原票保留在办理记录中。';
+  };
   let token = crypto.randomUUID();
-  select.addEventListener('change', () => { token = crypto.randomUUID(); });
+  select.addEventListener('change', () => { token = crypto.randomUUID(); refresh(); });
+  refresh();
   const save = button('确认改约', () => withButton(save, async () => {
     const selected = options[Number(select.value)];
     const { room, day, start } = selected;
@@ -59,13 +70,13 @@ function movePanel(context, item, options, output) {
       await context.api.move(item.id, item.revision, { room, day, start }, token);
       if (!context.active()) return;
       context.changed();
-      await showTicket(context, item.id, '改约成功');
+      await showTicket(context, item.id, '改约成功，新确认已注明取件安排：' + faceOf(context, selected));
     } catch (error) {
       if (!['stale-ticket', 'full', 'past', 'stopped'].includes(error.code)) throw error;
       if (context.active()) await showTicket(context, item.id, error.message);
     }
   }, output), 'primary');
-  return el('div', { class: 'actions' }, field('替代时段', select), save);
+  return el('div', { class: 'actions' }, field('替代时段', select), guidance, save);
 }
 
 async function showTicket(context, id, info = '') {
@@ -76,8 +87,8 @@ async function showTicket(context, id, info = '') {
   if (ticket.status === 'displaced') tools.append(movePanel(context, ticket, alternatives, result));
   if (ticket.status !== 'cancelled') tools.append(cancelPanel(context, ticket, result));
   context.panel.replaceChildren(
-    heading('预约票 ' + ticket.id, position(context, ticket)),
-    banner(states[ticket.status] + ' · v' + ticket.revision),
+    heading('预约票 ' + ticket.id, faceOf(context, ticket)),
+    banner(states[ticket.status] + ' · v' + ticket.revision + ' · 承诺服务商 ' + providerName(context, ticket.provider)),
     button('返回预约票列表', () => context.go('tickets')),
     tools, result, el('h2', null, '办理记录'), historyPanel(context, ticket),
   );
@@ -88,13 +99,13 @@ async function showList(context) {
   if (!context.active()) return;
   const rows = tickets.map(ticket => [
     ticket.id,
-    position(context, ticket),
+    faceOf(context, ticket),
     states[ticket.status],
     button('查看 ' + ticket.id, () => context.go('tickets', { ticket: ticket.id })),
   ]);
   context.panel.replaceChildren(
-    heading('我的预约票', '按办理时间查看。'),
-    rows.length ? listing(['票号', '时段', '状态', '操作'], rows) : banner('还没有预约票'),
+    heading('我的预约票', '按办理时间查看，服务商交接不影响已成立的票面。'),
+    rows.length ? listing(['票号', '时段与服务商', '状态', '操作'], rows) : banner('还没有预约票'),
   );
 }
 

@@ -113,12 +113,45 @@ test('交班表按服务日输出汇总，格式和受影响处理与 JSON 一�
   const download = await get('/api/handoff/export?day=' + date);
   assert.equal(download.headers.get('content-disposition'), 'attachment; filename="campus-2026-12-09.tsv"');
   const text = await download.text();
-  assert.match(text, /2026-12-09\t北苑洗衣间\t17:00\t停机\t0\t1\t0\t0/);
+  assert.match(text, /2026-12-09\t北苑洗衣间\t17:00\t清水洗衣服务\t停机\t0\t1\t0\t0/);
   assert.match(text, /^M1\t17:00–17:45\t停机中\t1\t1\t0\t0\t0$/m);
+  assert.match(text, /清水洗衣服务\t0\t1\t0/);
   assert.doesNotMatch(text, /林青|\bT1\b/);
   const next = await checkStatus(await get('/api/handoff?day=2026-12-10'), 200);
   assert.deepEqual(next.stoppages, []);
   assert.deepEqual(next.totals, { booked: 0, displaced: 0, cancelled: 0 });
+});
+
+test('服务商交接由运营登记，旧票服务商不变，新时段按交接归属并可重放', async t => {
+  const { get, post } = await launch(t);
+  const booked = await checkStatus(await post(endpoint + 'book', { ...morning, request: 'handover-book' }), 201);
+  assert.equal(booked.ticket.provider, 'aqua');
+  const change = await checkStatus(await post('/api/handovers', {
+    provider: 'swift', day: date, fromSlot: '18:00', reason: '周中交接', request: 'handover-register',
+  }), 201);
+  assert.equal(change.handover.id, 'H1');
+  const replay = await checkStatus(await post('/api/handovers', {
+    provider: 'swift', day: date, fromSlot: '18:00', reason: '周中交接', request: 'handover-register',
+  }), 200);
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.handover, change.handover);
+  const listed = await checkStatus(await get('/api/handovers'), 200);
+  assert.deepEqual(listed.map(item => item.id), ['H1']);
+  const oldFace = await checkStatus(await get(endpoint + 'tickets/T1'), 200);
+  assert.equal(oldFace.ticket.provider, 'aqua');
+  assert.equal(oldFace.ticket.history[0].at.provider, 'aqua');
+  const later = await checkStatus(await post('/api/residents/he/book', {
+    room: 'north', day: date, start: '18:00', request: 'handover-after',
+  }), 201);
+  assert.equal(later.ticket.provider, 'swift');
+  const report = await checkStatus(await get('/api/handoff?day=' + date), 200);
+  const aqua = report.providers.find(item => item.id === 'aqua');
+  const swift = report.providers.find(item => item.id === 'swift');
+  assert.deepEqual([aqua.booked, swift.booked], [1, 1]);
+  const bad = await checkStatus(await post('/api/handovers', {
+    provider: 'ghost', day: date, fromSlot: '19:00', reason: 'x', request: 'handover-bad',
+  }), 400);
+  assert.equal(bad.code, 'provider');
 });
 
 test('角色、媒体类型、方法、无效对象及请求大小有明确合同', async t => {
